@@ -39,6 +39,7 @@ export async function build_view<T extends HasProps>(model: T, options: Options<
 
 export type BuildOptions<T extends HasProps> = Options<ViewOf<T>> & {
   on_error?: (error: unknown, model: T) => void
+  before_remove?: (created: ViewOf<T>[]) => void
 }
 
 export type BuildResult<T extends HasProps> = {created: ViewOf<T>[], removed: ViewOf<T>[]}
@@ -132,6 +133,12 @@ async function _build_into<T extends HasProps>(
  * the remaining models without changing the shared desired set.
  * If `on_error` itself throws, processing stops and that error rejects the call.
  *
+ * Views of models that are no longer wanted stay in `view_storage` until the
+ * requested views have finished initializing, then they are removed. That keeps
+ * a replacement from collapsing layout height while its view is still building.
+ * `before_remove` runs after the new views are ready and before the outgoing
+ * views are destroyed, so a caller can insert replacements into the DOM first.
+ *
  * A build belongs to the model, not to the call that started it, and never
  * waits on a call, so waiting can't cycle and a failing model doesn't poison
  * unrelated models: whatever is still wanted can be built by a later call. The
@@ -144,19 +151,18 @@ export async function build_views<T extends HasProps>(
   options: BuildOptions<T> = {parent: null},
   cls: (model: T) => T["default_view"] = (model) => model.default_view,
 ): Promise<BuildResult<T>> {
-  const {on_error, ...view_options} = options
+  const {on_error, before_remove, ...view_options} = options
   const state = _state(view_storage)
   state.desired = new Set(models)
 
-  const to_remove = difference([...view_storage.keys()], models)
-
-  const removed_views: ViewOf<T>[] = []
-  for (const model of to_remove) {
+  // Snapshot outgoing views now, but leave them in storage until replacements
+  // are ready. Removing them first would drop those views from the DOM while
+  // the new ones are still initializing.
+  const outgoing: [T, ViewOf<T>][] = []
+  for (const model of difference([...view_storage.keys()], models)) {
     const view = view_storage.get(model)
     if (view != null) {
-      view_storage.delete(model)
-      removed_views.push(view)
-      view.remove()
+      outgoing.push([model, view])
     }
   }
 
@@ -166,6 +172,7 @@ export async function build_views<T extends HasProps>(
   const {baseline} = state
 
   const built: [T, ViewOf<T>][] = []
+  const removed_views: ViewOf<T>[] = []
   let failure: {error: unknown} | null = null
 
   try {
@@ -207,21 +214,34 @@ export async function build_views<T extends HasProps>(
     failure = {error}
   }
 
+  const created_views: ViewOf<T>[] = []
+  for (const [model, view] of built) {
+    // An overlapping call may have dropped this model, or already removed its
+    // view, while we built the rest of the batch. Don't report a view that is
+    // no longer wanted or no longer stored.
+    if (view_storage.get(model) === view && state.desired.has(model)) {
+      created_views.push(view)
+    }
+  }
+
+  before_remove?.(created_views)
+
+  for (const [model, view] of outgoing) {
+    // A later overlapping call may still want this model, or may already have
+    // replaced the view. Only tear down the snapshot this call decided to drop.
+    if (view_storage.get(model) === view && !state.desired.has(model)) {
+      view_storage.delete(model)
+      removed_views.push(view)
+      view.remove()
+    }
+  }
+
   _reorder(view_storage, [...state.desired].filter((model) => !baseline.has(model)))
 
   if (state.pending.size == 0) {
     // Run fully settled: let the next one snapshot afresh, and stop retaining
     // models that are long gone.
     state.baseline = new Set()
-  }
-
-  const created_views: ViewOf<T>[] = []
-  for (const [model, view] of built) {
-    // An overlapping call may have removed this view while we built the rest of
-    // the batch, in which case it's destroyed and not ours to report.
-    if (view_storage.get(model) === view) {
-      created_views.push(view)
-    }
   }
 
   if (failure != null) {

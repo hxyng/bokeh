@@ -7,6 +7,95 @@ import {build_view, build_views, remove_views, ChildViewSlot} from "@bokehjs/cor
 
 describe("core/build_views", () => {
 
+  it("should keep an outgoing view until its replacement has finished initializing", async () => {
+    let resolve_gate: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      resolve_gate = resolve
+    })
+    const gated = new WeakSet<HasProps>()
+
+    class SlowModelView extends View {
+      declare model: SlowModel
+
+      override async lazy_initialize(): Promise<void> {
+        await super.lazy_initialize()
+        if (gated.has(this.model)) {
+          await gate
+        }
+      }
+    }
+
+    class SlowModel extends HasProps {
+      declare __view_type__: SlowModelView
+
+      static {
+        this.prototype.default_view = SlowModelView
+      }
+    }
+
+    const old_model = SlowModel.create()
+    const new_model = SlowModel.create()
+    gated.add(new_model)
+    const storage: ViewStorage<HasProps> = new Map()
+
+    await build_views(storage, [old_model], {parent: null})
+    const old_view = storage.get(old_model)
+    expect_not_null(old_view)
+
+    const call = build_views(storage, [new_model], {parent: null})
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+    expect(old_view.is_destroyed).to.be.false
+    expect(storage.get(old_model)).to.be.equal(old_view)
+    expect(storage.has(new_model)).to.be.false
+
+    resolve_gate()
+    const result = await call
+
+    expect(old_view.is_destroyed).to.be.true
+    expect(storage.has(old_model)).to.be.false
+    expect(storage.has(new_model)).to.be.true
+    expect(result.removed).to.be.equal([old_view])
+    expect(result.created.length).to.be.equal(1)
+    expect(result.created[0].model).to.be.equal(new_model)
+  })
+
+  it("should run before_remove after replacements are built and before outgoing views are destroyed", async () => {
+    class SomeModelView extends View {
+      declare model: SomeModel
+    }
+
+    class SomeModel extends HasProps {
+      declare __view_type__: SomeModelView
+
+      static {
+        this.prototype.default_view = SomeModelView
+      }
+    }
+
+    const old_model = SomeModel.create()
+    const new_model = SomeModel.create()
+    const storage: ViewStorage<HasProps> = new Map()
+
+    await build_views(storage, [old_model], {parent: null})
+    const old_view = storage.get(old_model)
+    expect_not_null(old_view)
+
+    let saw_old_alive = false
+    const result = await build_views(storage, [new_model], {
+      parent: null,
+      before_remove: (created) => {
+        saw_old_alive = !old_view.is_destroyed && storage.get(old_model) === old_view
+        expect(created.length).to.be.equal(1)
+        expect(created[0].model).to.be.equal(new_model)
+      },
+    })
+
+    expect(saw_old_alive).to.be.true
+    expect(old_view.is_destroyed).to.be.true
+    expect(result.removed).to.be.equal([old_view])
+  })
+
   it("should not build duplicate views when build_views() is called concurrently for the same model", async () => {
     let n_built = 0
 

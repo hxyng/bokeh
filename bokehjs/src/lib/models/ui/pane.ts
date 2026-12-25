@@ -31,12 +31,17 @@ export class PaneView extends UIElementView {
     await this._build_elements()
   }
 
-  protected async _build_elements(): Promise<BuildResult<ElementLike>> {
-    return await build_views(this._element_views, this.elements, {parent: this})
+  protected async _build_elements(before_remove?: (created: ViewOf<ElementLike>[]) => void): Promise<BuildResult<ElementLike>> {
+    return await build_views(this._element_views, this.elements, {parent: this, before_remove})
   }
 
   protected async _update_elements(): Promise<void> {
-    const {created} = await this._build_elements()
+    const {created} = await this._build_elements((created) => {
+      for (const view of created) {
+        const target = view.rendering_target() ?? this.self_target
+        view.render_to(target)
+      }
+    })
     const created_views = new Set(created)
 
     // Since appending to a DOM node will move the node to the end if it has

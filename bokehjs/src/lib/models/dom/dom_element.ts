@@ -1,7 +1,7 @@
 import {DOMNode, DOMNodeView} from "./dom_node"
 import {StylesLike} from "../ui/styled_element"
 import {UIElement} from "../ui/ui_element"
-import type {ViewStorage, BuildResult, ChildView} from "core/build_views"
+import type {ViewStorage, BuildResult, ChildView, ViewOf} from "core/build_views"
 import {build_views} from "core/build_views"
 import {isString} from "core/util/types"
 import {apply_styles} from "core/css"
@@ -40,13 +40,18 @@ export abstract class DOMElementView extends DOMNodeView {
     })
   }
 
-  protected async _build_children(): Promise<BuildResult<DOMNode | UIElement>> {
+  protected async _build_children(before_remove?: (created: ViewOf<DOMNode | UIElement>[]) => void): Promise<BuildResult<DOMNode | UIElement>> {
     const children = this.model.children.filter((obj): obj is DOMNode | UIElement => !isString(obj))
-    return await build_views(this.child_views, children, {parent: this})
+    return await build_views(this.child_views, children, {parent: this, before_remove})
   }
 
   protected async _update_children(): Promise<void> {
-    const {created} = await this._build_children()
+    const {created} = await this._build_children((created) => {
+      for (const view of created) {
+        const target = view.rendering_target() ?? this.self_target
+        view.render_to(target)
+      }
+    })
     const created_views = new Set(created)
 
     // Since appending to a DOM node will move the node to the end if it has

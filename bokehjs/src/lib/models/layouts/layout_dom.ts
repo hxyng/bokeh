@@ -130,8 +130,8 @@ export abstract class LayoutDOMView extends PaneView {
     return this._sig_child_views.value
   }
 
-  async build_child_views(): Promise<UIElementView[]> { // TODO BuildResult<UIElement>
-    const {created, removed} = await build_views(this._child_views, this.child_models, {parent: this})
+  async build_child_views(before_remove?: (created: UIElementView[]) => void): Promise<UIElementView[]> { // TODO BuildResult<UIElement>
+    const {created, removed} = await build_views(this._child_views, this.child_models, {parent: this, before_remove})
     this._sig_child_views.value = [...this._child_views.values()]
 
     for (const view of removed) {
@@ -165,7 +165,15 @@ export abstract class LayoutDOMView extends PaneView {
   protected _update_children(): void {}
 
   async update_children(): Promise<void> {
-    const created = await this.build_child_views()
+    const created = await this.build_child_views((created) => {
+      // Insert and size replacements before outgoing views are removed so the
+      // layout never shrinks between those two steps.
+      for (const view of created) {
+        const target = view.rendering_target() ?? this.self_target
+        view.render_to(target)
+      }
+      this.invalidate_layout()
+    })
     const created_views = new Set(created)
 
     if (this.is_vdom) {

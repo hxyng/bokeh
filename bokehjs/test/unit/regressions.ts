@@ -93,7 +93,7 @@ import {Document, ModelChangedEvent, MessageSentEvent} from "@bokehjs/document"
 import {DocumentReady, RangesUpdate} from "@bokehjs/core/bokeh_events"
 import {gridplot} from "@bokehjs/api/gridplot"
 import {Spectral11, Spectral6, Viridis11, Viridis256} from "@bokehjs/api/palettes"
-import {defer, poll} from "@bokehjs/core/util/defer"
+import {defer, paint, poll} from "@bokehjs/core/util/defer"
 import type {Field} from "@bokehjs/core/vectorization"
 import type {AxisType, ToolName} from "@bokehjs/api/figure"
 
@@ -2963,6 +2963,48 @@ ${view.host_selector} {
       source.stream({x: [100, 200, 300, 400, 500, 600]}, 5)
 
       expect(source.get("x")).to.be.equal(new Float64Array([200, 300, 400, 500, 600]))
+    })
+  })
+
+  describe("in issue #16090", () => {
+    it("doesn't keep the scroll position when replacing a Figure at the bottom of a scrollable document", async () => {
+      const replace = Button.create({label: "Replace plot"})
+      const plot = fig([800, 300])
+      const inner = Column.create({children: [replace, plot]})
+      const outer = Column.create({
+        children: [...Array.from({length: 60}, (_, i) => Button.create({label: `Button #${i}`})), inner],
+      })
+      const {view, el} = await display(outer, null)
+      const inner_view = view.owner.get_one(inner)
+      const old_plot_view = view.owner.get_one(plot)
+
+      el.style.height = "400px"
+      el.style.overflow = "auto"
+      await paint()
+
+      el.scrollTop = el.scrollHeight
+      await paint()
+
+      const scroll_before = el.scrollTop
+      const height_before = el.scrollHeight
+      expect(scroll_before).to.be.above(0)
+      expect(height_before).to.be.above(el.clientHeight)
+
+      inner.children = [replace, fig([800, 300])]
+
+      // The replacement Figure initializes asynchronously. The previous view
+      // must stay in the document until that work finishes, otherwise the
+      // container shrinks and the browser clamps scrollTop.
+      expect(old_plot_view.is_destroyed).to.be.false
+      expect(old_plot_view.el.isConnected).to.be.true
+      expect(el.scrollHeight).to.be.similar(height_before, 1)
+
+      await inner_view.ready
+      await view.ready
+      await paint()
+
+      expect(el.scrollHeight).to.be.similar(height_before, 1)
+      expect(el.scrollTop).to.be.similar(scroll_before, 1)
     })
   })
 })
